@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { GestorAppsEsenciales } from './components/GestorAppsEsenciales';
+import { ModalPlanes } from './components/ModalPlanes';
 import { SemaforoCard } from './components/SemaforoCard';
 import { evaluarProteccion } from './services/evaluadorProteccion';
 import { cargarEstadoLocal, guardarEstadoLocal } from './services/estadoInicial';
 import { googleDriveService } from './services/googleDriveService';
-import { EstadoRespaldo } from './types/respaldo';
+import { EstadoRespaldo, PlanUsuario } from './types/respaldo';
 
 type VistaActiva = 'tablero' | 'simulacro' | 'rescate';
 type PerfilDestino = 'proyectos' | 'documentos';
@@ -22,6 +24,7 @@ function formatearEtiquetaFecha(fecha: Date): string {
 export function App() {
   const [estado, setEstado] = useState<EstadoRespaldo>(() => cargarEstadoLocal());
   const [vista, setVista] = useState<VistaActiva>('tablero');
+  const [mostrarPlanes, setMostrarPlanes] = useState<boolean>(false);
   const [ocupado, setOcupado] = useState<boolean>(false);
   const [mensajeEstado, setMensajeEstado] = useState<string | null>(null);
   const [errorEstado, setErrorEstado] = useState<string | null>(null);
@@ -120,6 +123,15 @@ export function App() {
 
   const abrirSelectorArchivos = (perfil: PerfilDestino) => {
     limpiarMensajes();
+
+    if (estado.plan === 'free' && perfil === 'documentos' && estado.perfiles.proyectos.totalArchivos > 0) {
+      setMensajeEstado(
+        'En el Plan Gratis tienes 1 carpeta activa de respaldo (Proyectos). Activa Pro para respaldar múltiples carpetas y documentos.'
+      );
+      setMostrarPlanes(true);
+      return;
+    }
+
     setPerfilSubidaActual(perfil);
     inputArchivosRef.current?.click();
   };
@@ -155,7 +167,8 @@ export function App() {
 
       const ahoraIso = new Date().toISOString();
       const perfilAnterior = estado.perfiles[perfilSubidaActual];
-      const historialActualizado = [etiquetaCarpeta, ...perfilAnterior.historial].slice(0, 5);
+      const maxHistorial = estado.plan === 'free' ? 1 : 5;
+      const historialActualizado = [etiquetaCarpeta, ...perfilAnterior.historial].slice(0, maxHistorial);
 
       const nuevoEstado: EstadoRespaldo = {
         ...estado,
@@ -187,18 +200,10 @@ export function App() {
     }
   };
 
-  const registrarAppsEsenciales = async () => {
+  const guardarAppsEsenciales = async (appsSeleccionadas: string[]) => {
     limpiarMensajes();
     setOcupado(true);
     try {
-      const appsEjemplo = [
-        'WhatsApp',
-        'Banca Móvil',
-        'Correo',
-        'Google Drive',
-        'Notas / Proyectos',
-        'Autenticador',
-      ];
       const ahora = new Date();
       const ahoraIso = ahora.toISOString();
       const etiqueta = formatearEtiquetaFecha(ahora);
@@ -214,7 +219,9 @@ export function App() {
         const contenidoTxt = [
           `Inventario de Apps Esenciales (${ahora.toLocaleString('es-MX')})`,
           '----------------------------------------',
-          ...appsEjemplo.map((appNombre, idx) => `${idx + 1}. ${appNombre}`),
+          ...(appsSeleccionadas.length > 0
+            ? appsSeleccionadas.map((appNombre, idx) => `${idx + 1}. ${appNombre}`)
+            : ['Sin apps registradas aún.']),
         ].join('\n');
 
         const blobTxt = new Blob([contenidoTxt], { type: 'text/plain;charset=utf-8' });
@@ -234,8 +241,8 @@ export function App() {
         actualizadoEnIso: ahoraIso,
         inventarioApps: {
           ultimoActualizadoIso: ahoraIso,
-          cantidadApps: appsEjemplo.length,
-          appsGuardadas: appsEjemplo,
+          cantidadApps: appsSeleccionadas.length,
+          appsGuardadas: appsSeleccionadas,
           archivoTxtId,
         },
       };
@@ -245,13 +252,43 @@ export function App() {
         await googleDriveService.guardarEstadoEnDrive(nuevoEstado);
       }
 
-      setMensajeEstado('Lista de apps esenciales guardada.');
+      setMensajeEstado('Lista personalizada de apps esenciales guardada.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'No se pudo guardar el inventario de apps.';
       setErrorEstado(msg);
     } finally {
       setOcupado(false);
     }
+  };
+
+  const manejarSeleccionPlan = async (nuevoPlan: PlanUsuario) => {
+    limpiarMensajes();
+    const ahoraIso = new Date().toISOString();
+    const estadoActualizado: EstadoRespaldo = {
+      ...estado,
+      plan: nuevoPlan,
+      actualizadoEnIso: ahoraIso,
+    };
+
+    setEstado(estadoActualizado);
+    setMostrarPlanes(false);
+
+    if (googleDriveService.getAccessToken()) {
+      try {
+        await googleDriveService.guardarEstadoEnDrive(estadoActualizado);
+      } catch {
+        // Si falla la sincronización remota, el cambio queda guardado localmente
+      }
+    }
+
+    const etiquetaPlan =
+      nuevoPlan === 'free'
+        ? 'Plan Gratis ($0 MXN)'
+        : nuevoPlan === 'pro_monthly'
+          ? 'Plan Pro Mensual ($49 MXN/mes)'
+          : 'Plan Pro Anual ($399 MXN/año)';
+
+    setMensajeEstado(`Plan actualizado a: ${etiquetaPlan}.`);
   };
 
   const sincronizarRescateDesdeDrive = async () => {
@@ -304,16 +341,44 @@ export function App() {
         onChange={manejarArchivosSeleccionados}
       />
 
-      <header style={{ marginBottom: '14px' }}>
-        <h1 style={{ margin: 0, fontSize: '22px' }}>RespaldoSeguro</h1>
-        <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#475569' }}>
-          Tu celular se puede perder; tu información y tus proyectos, no.
-        </p>
-        {estado.emailCuenta && (
-          <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#15803d', fontWeight: 600 }}>
-            Cuenta vinculada: {estado.emailCuenta}
+      <header
+        style={{
+          marginBottom: '14px',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'flex-start',
+          gap: '10px',
+        }}
+      >
+        <div>
+          <h1 style={{ margin: 0, fontSize: '22px' }}>RespaldoSeguro</h1>
+          <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#475569' }}>
+            Tu celular se puede perder; tu información y tus proyectos, no.
           </p>
-        )}
+          {estado.emailCuenta && (
+            <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#15803d', fontWeight: 600 }}>
+              Cuenta vinculada: {estado.emailCuenta}
+            </p>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setMostrarPlanes(true)}
+          style={{
+            backgroundColor: '#eff6ff',
+            color: '#1d4ed8',
+            border: '1px solid #bfdbfe',
+            borderRadius: '8px',
+            padding: '7px 10px',
+            fontSize: '12px',
+            fontWeight: 700,
+            cursor: 'pointer',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          Ver planes
+        </button>
       </header>
 
       {mensajeEstado && (
@@ -505,36 +570,12 @@ export function App() {
             </div>
           </section>
 
-          <section
-            style={{
-              border: '1px solid #e2e8f0',
-              borderRadius: '12px',
-              padding: '14px',
-              backgroundColor: '#ffffff',
-            }}
-          >
-            <h3 style={{ margin: '0 0 6px', fontSize: '15px' }}>3. Lista de apps esenciales</h3>
-            <p style={{ margin: '0 0 10px', fontSize: '13px', color: '#475569' }}>
-              Apps guardadas: <strong>{estado.inventarioApps.cantidadApps}</strong>
-            </p>
-            <button
-              type="button"
-              disabled={ocupado}
-              onClick={registrarAppsEsenciales}
-              style={{
-                backgroundColor: '#334155',
-                color: '#ffffff',
-                border: 'none',
-                borderRadius: '8px',
-                padding: '8px 12px',
-                fontSize: '13px',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              Guardar lista de apps en Drive
-            </button>
-          </section>
+          <GestorAppsEsenciales
+            appsGuardadas={estado.inventarioApps.appsGuardadas}
+            ultimoActualizadoIso={estado.inventarioApps.ultimoActualizadoIso}
+            ocupado={ocupado}
+            onGuardarApps={guardarAppsEsenciales}
+          />
         </>
       )}
 
@@ -682,6 +723,14 @@ export function App() {
             </div>
           )}
         </section>
+      )}
+
+      {mostrarPlanes && (
+        <ModalPlanes
+          planActual={estado.plan}
+          onCerrar={() => setMostrarPlanes(false)}
+          onSeleccionarPlan={manejarSeleccionPlan}
+        />
       )}
     </main>
   );
